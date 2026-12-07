@@ -26,7 +26,27 @@ DISPLAY_WIDTH = 700
 MAX_PERCENTILE = 100   # use 100 for the absolute hottest pixel
 MIN_BOX = 8             # a plain click becomes a box of +/- this many px
 MIN_VALID_PIXELS = 10   # fewer valid pixels in the box -> ask to redraw
+MIN_VALID_FRACTION = 0.6  # share of the box that must match the palette
+                          # (was 0.8; lower = more tolerant of text/markers)
 EDGE_MARGIN = 1.0       # deg C from the colour-scale limits
+
+
+def area_stats(tmap, box, mode="max"):
+    """Return (temperature or None, valid_fraction, valid_pixel_count)."""
+    h, w = tmap.shape[:2]
+    x1, y1, x2, y2 = box
+    x1, x2 = sorted((max(0, int(x1)), min(w, int(x2))))
+    y1, y2 = sorted((max(0, int(y1)), min(h, int(y2))))
+    win = tmap[y1:y2, x1:x2]
+    if win.size == 0:
+        return None, 0.0, 0
+    v = win[~np.isnan(win)]
+    frac = v.size / win.size
+    if v.size < MIN_VALID_PIXELS or frac < MIN_VALID_FRACTION:
+        return None, frac, int(v.size)
+    if mode == "max":
+        return float(np.percentile(v, MAX_PERCENTILE)), frac, int(v.size)
+    return float(np.median(v)), frac, int(v.size)
 
 
 def area_temperature(tmap, box, mode="max"):
@@ -37,17 +57,7 @@ def area_temperature(tmap, box, mode="max"):
     Returns None when the box holds too few palette-matched pixels
     (for example it only covers text).
     """
-    h, w = tmap.shape[:2]
-    x1, y1, x2, y2 = box
-    x1, x2 = sorted((max(0, int(x1)), min(w, int(x2))))
-    y1, y2 = sorted((max(0, int(y1)), min(h, int(y2))))
-    win = tmap[y1:y2, x1:x2]
-    v = win[~np.isnan(win)]
-    if v.size < MIN_VALID_PIXELS or v.size < 0.8 * win.size:
-        return None
-    if mode == "max":
-        return float(np.percentile(v, MAX_PERCENTILE))
-    return float(np.median(v))
+    return area_stats(tmap, box, mode)[0]
 
 
 def _empty():
@@ -237,15 +247,29 @@ def render_area_picker(pil_image, file_key):
         return None
 
     # Every area uses the HOTTEST value inside it (IR Reporter rule).
-    t_max = area_temperature(tmap, pts["max"], "max")
-    t_a = area_temperature(tmap, pts["minA"], "max")
-    t_b = (area_temperature(tmap, pts["minB"], "max")
-           if pts["minB"] else None)
+    t_max, f_max, n_max = area_stats(tmap, pts["max"], "max")
+    t_a, f_a, n_a = area_stats(tmap, pts["minA"], "max")
+    if pts["minB"]:
+        t_b, f_b, n_b = area_stats(tmap, pts["minB"], "max")
+    else:
+        t_b, f_b, n_b = None, 1.0, 0
 
-    if t_max is None or t_a is None or (pts["minB"] and t_b is None):
+    failed = []
+    if t_max is None:
+        failed.append(("Maximum area", f_max, n_max))
+    if t_a is None:
+        failed.append(("Minimum area A", f_a, n_a))
+    if pts["minB"] and t_b is None:
+        failed.append(("Minimum area B", f_b, n_b))
+    if failed:
+        details = "; ".join(
+            f"{name}: {frac:.0%} valid ({n} px)" for name, frac, n in failed
+        )
         st.error(
-            "A selected area is mostly text or does not match the colour "
-            "scale. Draw it again over the image."
+            "These areas do not match the colour scale (text, markers, "
+            "the colour bar or the image edge are inside the box). "
+            f"Draw them again over the image. {details}. "
+            f"Needs at least {MIN_VALID_FRACTION:.0%} valid pixels."
         )
         return None
 
