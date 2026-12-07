@@ -26,38 +26,14 @@ DISPLAY_WIDTH = 700
 MAX_PERCENTILE = 100   # use 100 for the absolute hottest pixel
 MIN_BOX = 8             # a plain click becomes a box of +/- this many px
 MIN_VALID_PIXELS = 10   # fewer valid pixels in the box -> ask to redraw
-MIN_VALID_FRACTION = 0.6  # share of the box that must match the palette
-                          # (was 0.8; lower = more tolerant of text/markers)
 EDGE_MARGIN = 1.0       # deg C from the colour-scale limits
 
 
-def area_stats(tmap, box, mode="max"):
-    """Return (temperature or None, valid_fraction, valid_pixel_count)."""
-    h, w = tmap.shape[:2]
-    x1, y1, x2, y2 = box
-    x1, x2 = sorted((max(0, int(x1)), min(w, int(x2))))
-    y1, y2 = sorted((max(0, int(y1)), min(h, int(y2))))
-    win = tmap[y1:y2, x1:x2]
-    if win.size == 0:
-        return None, 0.0, 0
-    v = win[~np.isnan(win)]
-    frac = v.size / win.size
-    if v.size < MIN_VALID_PIXELS or frac < MIN_VALID_FRACTION:
-        return None, frac, int(v.size)
-    if mode == "max":
-        return float(np.percentile(v, MAX_PERCENTILE)), frac, int(v.size)
-    return float(np.median(v)), frac, int(v.size)
+from roi_validation import inspect_roi
 
 
 def area_temperature(tmap, box, mode="max"):
-    """Temperature inside box=(x1, y1, x2, y2) in tmap pixel coordinates.
-
-    mode="max":    MAX_PERCENTILE of the valid pixels (hottest in the area)
-    mode="median": median of the valid pixels
-    Returns None when the box holds too few palette-matched pixels
-    (for example it only covers text).
-    """
-    return area_stats(tmap, box, mode)[0]
+    return inspect_roi(tmap, box, mode)["value"]
 
 
 def _empty():
@@ -217,6 +193,9 @@ def render_area_picker(pil_image, file_key):
         st.rerun()
 
     col1, col2 = st.columns(2)
+    if key_of in ("max", "minA", "minB") and col1.button("Clear selected area", key=f"{k}_clear_one"):
+        pts[key_of] = None
+        st.rerun()
     if col2.button("Clear areas", key=f"{k}_clear"):
         ss[k] = _empty()
         st.rerun()
@@ -242,38 +221,36 @@ def render_area_picker(pil_image, file_key):
     else:
         scale_lo, scale_hi = res["min"], res["max"]
 
+    results = {}
+    for name, label in (("max", "Maximum area"), ("minA", "Minimum area A"), ("minB", "Minimum area B")):
+        if pts[name] is None:
+            continue
+        r = results[name] = inspect_roi(tmap, pts[name])
+        detail = f"{label}: {r['valid']}/{r['total']} palette-matched pixels ({r['coverage']:.1%})."
+        if r["status"] == "invalid":
+            st.error(detail + " Too few usable pixels. Redraw this area or clear it if optional.")
+        elif r["status"] == "low coverage":
+            st.warning(detail + " Low coverage; provisional screening only. Redraw or verify in OEM software.")
+            st.caption(f"Provisional maximum: {r['value']:.1f} °C")
+        else:
+            st.caption(detail + f" Estimated maximum: {r['value']:.1f} °C")
     if pts["max"] is None or pts["minA"] is None:
         st.info("Draw a Maximum area and at least Minimum area A.")
         return None
-
-    # Every area uses the HOTTEST value inside it (IR Reporter rule).
-    t_max, f_max, n_max = area_stats(tmap, pts["max"], "max")
-    t_a, f_a, n_a = area_stats(tmap, pts["minA"], "max")
-    if pts["minB"]:
-        t_b, f_b, n_b = area_stats(tmap, pts["minB"], "max")
-    else:
-        t_b, f_b, n_b = None, 1.0, 0
-
-    failed = []
-    if t_max is None:
-        failed.append(("Maximum area", f_max, n_max))
-    if t_a is None:
-        failed.append(("Minimum area A", f_a, n_a))
-    if pts["minB"] and t_b is None:
-        failed.append(("Minimum area B", f_b, n_b))
-    if failed:
-        details = "; ".join(
-            f"{name}: {frac:.0%} valid ({n} px)" for name, frac, n in failed
-        )
-        st.error(
-            "These areas do not match the colour scale (text, markers, "
-            "the colour bar or the image edge are inside the box). "
-            f"Draw them again over the image. {details}. "
-            f"Needs at least {MIN_VALID_FRACTION:.0%} valid pixels."
-        )
+    if any(r["status"] == "invalid" for r in results.values()):
         return None
+    if any(r["status"] == "low coverage" for r in results.values()):
+        signature = repr(([(n, pts[n]) for n in results], scale_lo, scale_hi))
+        if not st.checkbox("Show provisional comparison despite low coverage (not for fault decisions)", key=f"{k}_low_{signature}"):
+            return None
+    t_max = results["max"]["value"]
+    t_a = results["minA"]["value"]
+    t_b = results.get("minB", {}).get("value")
 
     t_min = max(v for v in (t_a, t_b) if v is not None)  # higher of A / B
+    if t_max < t_min:
+        st.error("Maximum area is cooler than the reference area. Check ROI placement.")
+        return None
     delta = round(t_max - t_min, 1)
 
     c1, c2, c3 = st.columns(3)
