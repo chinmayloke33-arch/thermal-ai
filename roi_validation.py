@@ -13,5 +13,8 @@ def inspect_roi(tmap, box, mode='max'):
     v = win[np.isfinite(win)]
     coverage = v.size / win.size if win.size else 0.0
     status = 'invalid' if v.size < MIN_VALID_PIXELS else ('low coverage' if coverage < COVERAGE_WARNING else 'screening')
-    value = None if status == 'invalid' else float(np.max(v) if mode == 'max' else np.median(v))
-    return dict(value=value, valid=int(v.size), total=int(win.size), coverage=coverage, status=status)
+    stats = {} if not v.size else {"min": float(np.min(v)), "max": float(np.max(v)), "median": float(np.median(v)), "p95": float(np.percentile(v, 95)), "p05": float(np.percentile(v, 5))}
+    if mode not in ("min", "max", "median", "p95", "p05"):
+        raise ValueError("Unknown ROI statistic")
+    value = None if status == 'invalid' else stats[mode]
+    return dict(value=value, valid=int(v.size), total=int(win.size), coverage=coverage, status=status, stats=stats)
