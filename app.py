@@ -640,7 +640,11 @@ def get_database_connection():
             "DATABASE_URL is missing from Streamlit Secrets."
         )
 
-    return psycopg2.connect(database_url)
+    return psycopg2.connect(
+        database_url,
+        sslmode="require",
+        connect_timeout=10
+    )
 
 
 def initialize_database():
