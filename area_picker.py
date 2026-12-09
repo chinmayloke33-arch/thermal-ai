@@ -3,7 +3,7 @@ area_picker.py - draw rectangles (click and drag) on the thermal image
 instead of clicking single points.
 
   Maximum area   -> hottest value inside the rectangle
-  Minimum area A -> hottest value inside the rectangle (IR Reporter rule)
+  Minimum area A -> selectable reference statistic (screening only)
   Minimum area B -> optional second reference, the higher one is used
 
 Requires:  streamlit-image-coordinates >= 0.2.0   (click_and_drag support)
@@ -122,7 +122,7 @@ def render_area_picker(pil_image, file_key):
                 "Scale bottom (min) °C", value=float(res["min"]),
                 step=0.1, format="%.1f", key=f"{k}_ov_min",
             )
-            if ov_max <= ov_min:
+            if not np.isfinite([ov_max, ov_min]).all() or ov_max <= ov_min:
                 st.error("Scale top must be higher than scale bottom.")
                 return None
             else:
@@ -201,7 +201,7 @@ def render_area_picker(pil_image, file_key):
         st.rerun()
 
     if manual:
-        if sc_max is None or pts["barTop"] is None or pts["barBot"] is None:
+        if sc_max is None or sc_min is None or pts["barTop"] is None or pts["barBot"] is None:
             st.info("Enter scale limits and click the bar TOP and BOTTOM.")
             return None
         ck = (pts["barTop"], pts["barBot"], sc_max, sc_min)
@@ -221,26 +221,31 @@ def render_area_picker(pil_image, file_key):
     else:
         scale_lo, scale_hi = res["min"], res["max"]
 
+    reference_modes = {"Robust upper reference (95th percentile)": "p95", "OEM-style area maximum": "max", "Median (healthy component only)": "median", "Absolute minimum (diagnostic only)": "min"}
+    ref_choice = st.selectbox("Reference temperature statistic — screening only", list(reference_modes), key=f"{k}_ref_mode")
+    ref_mode = reference_modes[ref_choice]
     results = {}
     for name, label in (("max", "Maximum area"), ("minA", "Minimum area A"), ("minB", "Minimum area B")):
         if pts[name] is None:
             continue
-        r = results[name] = inspect_roi(tmap, pts[name])
+        r = results[name] = inspect_roi(tmap, pts[name], "max" if name == "max" else ref_mode)
         detail = f"{label}: {r['valid']}/{r['total']} palette-matched pixels ({r['coverage']:.1%})."
         if r["status"] == "invalid":
             st.error(detail + " Too few usable pixels. Redraw this area or clear it if optional.")
         elif r["status"] == "low coverage":
             st.warning(detail + " Low coverage; provisional screening only. Redraw or verify in OEM software.")
-            st.caption(f"Provisional maximum: {r['value']:.1f} °C")
+            st.caption(f"Provisional selected statistic: {r['value']:.2f} °C")
         else:
-            st.caption(detail + f" Estimated maximum: {r['value']:.1f} °C")
+            st.caption(detail + f" Selected statistic: {r['value']:.2f} °C")
+        if r["stats"]:
+            st.caption("ROI statistics: " + " | ".join(f"{n}: {v:.2f} °C" for n,v in r["stats"].items()))
     if pts["max"] is None or pts["minA"] is None:
         st.info("Draw a Maximum area and at least Minimum area A.")
         return None
     if any(r["status"] == "invalid" for r in results.values()):
         return None
     if any(r["status"] == "low coverage" for r in results.values()):
-        signature = repr(([(n, pts[n]) for n in results], scale_lo, scale_hi))
+        signature = repr(([(n, pts[n]) for n in results], scale_lo, scale_hi, ref_mode))
         if not st.checkbox("Show provisional comparison despite low coverage (not for fault decisions)", key=f"{k}_low_{signature}"):
             return None
     t_max = results["max"]["value"]
@@ -255,8 +260,9 @@ def render_area_picker(pil_image, file_key):
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Maximum °C", f"{t_max:.1f}")
-    c2.metric("Minimum °C", f"{t_min:.1f}")
+    c2.metric("Reference °C", f"{t_min:.1f}")
     c3.metric("Difference °C", f"{delta:.1f}")
+    st.caption(f"Reference statistic: {ref_choice}. Higher of selected reference areas is used. Absolute minimum is diagnostic, not an OEM reference.")
     if t_b is not None:
         st.caption(f"Min A = {t_a:.1f} °C, Min B = {t_b:.1f} °C "
                    "(the higher one is used)")
@@ -278,6 +284,4 @@ def render_area_picker(pil_image, file_key):
 
     return {"max": round(t_max, 1), "min": round(t_min, 1), "delta": delta,
             "scale_min": scale_lo, "scale_max": scale_hi,
-            "verified": False, "source": ("User-selected areas (manual colour scale)"
-                       if (not manual and override)
-                       else "User-selected areas (colour-scale mapped)")}
+            "verified": False, "source": f"Palette screening; reference={ref_mode}; scale={scale_lo}..{scale_hi}"}
