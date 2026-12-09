@@ -1686,8 +1686,8 @@ elif page == "Thermal Analysis Studio":
                     help=(
                         "Click and drag a rectangle over the hottest part "
                         "(Maximum) and one or two reference areas "
-                        "(Minimum) on a healthy wire. The higher Minimum is "
-                        "used."
+                        "(reference) on a healthy wire. The higher selected reference "
+                        "statistic is used; OEM verification is required."
                     )
                 )
 
